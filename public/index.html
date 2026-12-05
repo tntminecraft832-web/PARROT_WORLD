@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>PARROT WORLD</title>
+
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#102b20;font-family:Arial,sans-serif;color:white}
+#game{position:fixed;inset:0}
+#panel{
+ position:fixed;top:12px;left:10px;right:10px;
+ display:flex;justify-content:space-between;gap:8px;
+ pointer-events:none;z-index:5
+}
+.info{
+ background:#071b16d9;padding:10px 13px;border-radius:13px;
+ border:1px solid #67e8a1;font-size:13px
+}
+#menu{
+ position:fixed;inset:0;z-index:10;display:flex;
+ align-items:center;justify-content:center;
+ background:linear-gradient(#031b15dd,#06140feF)
+}
+.box{
+ width:min(90%,360px);padding:24px;border-radius:22px;
+ background:#102b22;border:1px solid #5eea9b;text-align:center
+}
+h1{color:#72ffb0;margin:0 0 10px}
+input,button{
+ width:100%;padding:13px;margin-top:10px;border-radius:12px;
+ border:0;font-size:16px
+}
+input{background:#e9fff2;color:#102b22}
+button{background:#35d98a;color:#062217;font-weight:bold}
+#controls{
+ position:fixed;bottom:18px;left:12px;right:12px;
+ z-index:6;display:flex;justify-content:space-between;
+ align-items:end;pointer-events:none
+}
+.pad,.actions{display:grid;gap:7px;pointer-events:auto}
+.pad{grid-template-columns:repeat(3,55px)}
+.actions{grid-template-columns:repeat(2,65px)}
+.control{
+ width:55px;height:55px;margin:0;padding:0;
+ border-radius:16px;background:#102c24dd;color:white;
+ border:1px solid #72ffb0;touch-action:none
+}
+.actions .control{width:65px;height:55px;font-size:12px}
+#message{
+ position:fixed;top:75px;left:50%;transform:translateX(-50%);
+ z-index:8;background:#071b16dd;padding:9px 15px;
+ border-radius:12px;white-space:nowrap
+}
+</style>
+</head>
+
+<body>
+<div id="game"></div>
+
+<div id="panel">
+ <div class="info">🦜 PARROT WORLD</div>
+ <div class="info" id="score">🍎 0</div>
+</div>
+
+<div id="message">به جنگل طوطی‌ها خوش آمدی!</div>
+
+<div id="menu">
+ <div class="box">
+  <h1>🦜 PARROT WORLD</h1>
+  <p>ماجراجویی آنلاین دو طوطی</p>
+  <input id="name" maxlength="18" placeholder="اسم طوطی">
+  <button id="create">ساخت اتاق جدید</button>
+  <input id="code" maxlength="6" inputmode="numeric" placeholder="کد شش رقمی اتاق">
+  <button id="join">ورود به اتاق دوست</button>
+  <p id="status">در انتظار اتصال...</p>
+ </div>
+</div>
+
+<div id="controls">
+ <div class="pad">
+  <div></div><button class="control" data-move="forward">▲</button><div></div>
+  <button class="control" data-move="left">◀</button>
+  <button class="control" data-move="back">▼</button>
+  <button class="control" data-move="right">▶</button>
+ </div>
+ <div class="actions">
+  <button class="control" id="fly">🪽 پرواز</button>
+  <button class="control" id="sit">🌳 نشستن</button>
+  <button class="control" id="eat">🍎 خوردن</button>
+  <button class="control" id="peck">🐤 نوک</button>
+ </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script type="module" src="https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js"></script>
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js";
+
+const socket = io();
+const status = document.getElementById("status");
+const menu = document.getElementById("menu");
+const message = document.getElementById("message");
+const scoreText = document.getElementById("score");
+
+let myId = null;
+let roomCode = null;
+let myBird = null;
+let flying = false;
+let sitting = false;
+let score = 0;
+let birds = new Map();
+let fruits = new Map();
+let pressed = new Set();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9ad8c0);
+scene.fog = new THREE.Fog(0x9ad8c0, 35, 100);
+
+const camera = new THREE.PerspectiveCamera(65,innerWidth/innerHeight,.1,200);
+camera.position.set(0,7,12);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled = true;
+document.getElementById("game").appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xd8ffff,0x34552d,2));
+
+const sun = new THREE.DirectionalLight(0xffffff,2.2);
+sun.position.set(10,20,10);
+sun.castShadow = true;
+scene.add(sun);
+
+const ground = new THREE.Mesh(
+ new THREE.PlaneGeometry(200,200),
+ new THREE.MeshStandardMaterial({color:0x39824b})
+);
+ground.rotation.x=-Math.PI/2;
+ground.receiveShadow=true;
+scene.add(ground);
+
+function tree(x,z,size=1){
+ const group=new THREE.Group();
+ group.position.set(x,0,z);
+
+ const trunk=new THREE.Mesh(
+  new THREE.CylinderGeometry(.25*size,.4*size,4*size,9),
+  new THREE.MeshStandardMaterial({color:0x70452a})
+ );
+ trunk.position.y=2*size;
+ trunk.castShadow=true;
+ group.add(trunk);
+
+ for(let i=0;i<4;i++){
+  const leaves=new THREE.Mesh(
+   new THREE.SphereGeometry(1.7*size,10,8),
+   new THREE.MeshStandardMaterial({color:[0x176c36,0x238c43,0x12572d][i%3]})
+  );
+  leaves.position.set(
+   Math.sin(i*2)*.65*size,
+   (3.5+i*.4)*size,
+   Math.cos(i*2)*.65*size
+  );
+  leaves.castShadow=true;
+  group.add(leaves);
+ }
+ scene.add(group);
+ return group;
+}
+
+for(let i=0;i<55;i++){
+ const x=(Math.random()-.5)*90;
+ const z=(Math.random()-.5)*90;
+ if(Math.abs(x)>5||Math.abs(z)>5) tree(x,z,.7+Math.random()*.8);
+}
+
+function makeBird(color){
+ const group=new THREE.Group();
+ const mat=new THREE.MeshStandardMaterial({color,roughness:.65});
+ const dark=new THREE.MeshStandardMaterial({color:0x222222});
+ const beakMat=new THREE.MeshStandardMaterial({color:0xffb52c});
+
+ const body=new THREE.Mesh(new THREE.SphereGeometry(.65,18,14),mat);
+ body.scale.set(.8,1.15,1);
+ group.add(body);
+
+ const head=new THREE.Mesh(new THREE.SphereGeometry(.48,18,14),mat);
+ head.position.set(0,.85,.12);
+ group.add(head);
+
+ const beak=new THREE.Mesh(
+  new THREE.ConeGeometry(.2,.48,8),
+  beakMat
+ );
+ beak.rotation.x=Math.PI/2;
+ beak.position.set(0,.76,.62);
+ group.add(beak);
+
+ for(const side of [-1,1]){
+  const eye=new THREE.Mesh(new THREE.SphereGeometry(.07,10,10),dark);
+  eye.position.set(side*.2,.9,.52);
+  group.add(eye);
+
+  const wing=new THREE.Mesh(
+   new THREE.SphereGeometry(.35,12,10),
+   mat
+  );
+  wing.scale.set(.45,.8,1.15);
+  wing.position.set(side*.52,.1,0);
+  wing.name=side===1?"rightWing":"leftWing";
+  group.add(wing);
+ }
+
+ group.traverse(o=>{if(o.isMesh)o.castShadow=true});
+ scene.add(group);
+ return group;
+}
+
+function addFruit(f){
+ if(fruits.has(f.id)) return;
+ const mesh=new THREE.Mesh(
+  new THREE.SphereGeometry(.35,12,12),
+  new THREE.MeshStandardMaterial({color:0xff3d35})
+ );
+ mesh.position.set(f.x,f.y,f.z);
+ scene.add(mesh);
+ fruits.set(f.id,mesh);
+}
+
+function removeFruit(id){
+ const mesh=fruits.get(id);
+ if(mesh){
+  scene.remove(mesh);
+  mesh.geometry.dispose();
+  mesh.material.dispose();
+  fruits.delete(id);
+ }
+}
+
+function applyRoom(data){
+ const ownPlayer = data.players.find(p => p.id === myId);
+
+ if(ownPlayer){
+  score = Number.isFinite(ownPlayer.score) ? ownPlayer.score : 0;
+  scoreText.textContent = "🍎 " + score;
+ }
+
+ for(const p of data.players){
+  if(p.id===myId){
+   if(!myBird) myBird=makeBird(0x15d8c4);
+   myBird.position.set(p.x,p.y,p.z);
+   myBird.rotation.y=p.rotation;
+  }else{
+   let bird=birds.get(p.id);
+   if(!bird){
+    bird=makeBird(0xffd23f);
+    birds.set(p.id,bird);
+   }
+   bird.position.set(p.x,p.y,p.z);
+   bird.rotation.y=p.rotation;
+  }
+ }
+
+ for(const id of [...birds.keys()]){
+  if(!data.players.some(p=>p.id===id)){
+   scene.remove(birds.get(id));
+   birds.delete(id);
+  }
+ }
+
+ for(const f of data.fruits){
+  if(f.eaten) removeFruit(f.id);
+  else addFruit(f);
+ }
+}
+
+socket.on("connect",()=>{
+ status.textContent="متصل شدی! اتاق بساز یا وارد شو.";
+});
+
+socket.on("connect_error",()=>{
+ status.textContent="اتصال برقرار نشد.";
+});
+
+socket.on("joined-room",data=>{
+ roomCode=data.code;
+ myId=data.playerId;
+ menu.style.display="none";
+ message.textContent="کد اتاق: "+roomCode;
+});
+
+socket.on("room-state",applyRoom);
+
+socket.on("player-moved",p=>{
+ const bird=birds.get(p.id);
+ if(bird){
+  bird.position.set(p.x,p.y,p.z);
+  bird.rotation.y=p.rotation;
+ }
+});
+
+socket.on("game-error",msg=>{
+ status.textContent=msg;
+});
+
+socket.on("peck-effect",()=>{
+ message.textContent="🐤 طوطی دوستت نوک زد!";
+ setTimeout(()=>message.textContent="PARROT WORLD",1300);
+});
+
+document.getElementById("create").onclick=()=>{
+ socket.emit("create-room",document.getElementById("name").value||"طوطی");
+};
+
+document.getElementById("join").onclick=()=>{
+ const code=document.getElementById("code").value.trim();
+ if(!/^\d{6}$/.test(code)){
+  status.textContent="کد باید شش رقم باشد.";
+  return;
+ }
+ socket.emit("join-room",{
+  code,
+  name:document.getElementById("name").value||"طوطی"
+ });
+};
+
+document.querySelectorAll("[data-move]").forEach(button=>{
+ const direction=button.dataset.move;
+ button.addEventListener("pointerdown",e=>{
+  e.preventDefault();
+  pressed.add(direction);
+ });
+ for(const event of ["pointerup","pointercancel","pointerleave"]){
+  button.addEventListener(event,()=>pressed.delete(direction));
+ }
+});
+
+document.getElementById("fly").onclick=()=>{
+ flying=!flying;
+ sitting=false;
+ message.textContent=flying?"پرواز فعال شد 🪽":"پرواز متوقف شد";
+};
+
+document.getElementById("sit").onclick=()=>{
+ sitting=!sitting;
+ flying=false;
+};
+
+document.getElementById("peck").onclick=()=>{
+ if(roomCode) socket.emit("peck");
+};
+
+document.getElementById("eat").onclick=()=>{
+ if(!myBird)return;
+ let nearest=null;
+ let distance=Infinity;
+ for(const [id,mesh] of fruits){
+  const d=myBird.position.distanceTo(mesh.position);
+  if(d<distance){distance=d;nearest=id;}
+ }
+ if(nearest&&distance<3){
+  socket.emit("eat-fruit",nearest);
+ }else{
+  message.textContent="به یک میوه نزدیک شو!";
+ }
+};
+
+let lastSend=0;
+const clock=new THREE.Clock();
+
+function animate(){
+ requestAnimationFrame(animate);
+ const delta=Math.min(clock.getDelta(),.05);
+
+ if(myBird){
+  const speed=flying?7:4;
+  let dx=0,dz=0;
+
+  if(pressed.has("forward"))dz-=1;
+  if(pressed.has("back"))dz+=1;
+  if(pressed.has("left"))dx-=1;
+  if(pressed.has("right"))dx+=1;
+
+  const length=Math.hypot(dx,dz);
+  if(length){
+   dx/=length;dz/=length;
+   myBird.position.x+=dx*speed*delta;
+   myBird.position.z+=dz*speed*delta;
+   myBird.rotation.y=Math.atan2(dx,dz);
+  }
+
+  if(flying){
+   myBird.position.y=Math.min(16,myBird.position.y+3*delta);
+  }else if(!sitting){
+   myBird.position.y=Math.max(1,myBird.position.y-5*delta);
+  }
+
+  const wingAngle=Math.sin(performance.now()*.018)*.7;
+  const wing1=myBird.getObjectByName("leftWing");
+  const wing2=myBird.getObjectByName("rightWing");
+  if(wing1&&wing2){
+   wing1.rotation.z=wingAngle;
+   wing2.rotation.z=-wingAngle;
+  }
+
+  if(performance.now()-lastSend>80){
+   lastSend=performance.now();
+   socket.emit("player-move",{
+    x:myBird.position.x,
+    y:myBird.position.y,
+    z:myBird.position.z,
+    rotation:myBird.rotation.y,
+    flying
+   });
+  }
+
+  camera.position.lerp(
+   new THREE.Vector3(
+    myBird.position.x,
+    myBird.position.y+6,
+    myBird.position.z+10
+   ),.08
+  );
+  camera.lookAt(myBird.position);
+ }
+
+ renderer.render(scene,camera);
+}
+
+animate();
+
+window.addEventListener("resize",()=>{
+ camera.aspect=innerWidth/innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
