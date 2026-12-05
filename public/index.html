@@ -94,9 +94,9 @@ button{background:#35d98a;color:#062217;font-weight:bold}
 </div>
 
 <script src="/socket.io/socket.io.js"></script>
-<script type="module" src="https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js"></script>
+
 <script type="module">
-import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js";
+import * as THREE from "/vendor/three.module.js";
 
 const socket = io();
 const status = document.getElementById("status");
